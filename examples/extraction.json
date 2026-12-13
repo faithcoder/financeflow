@@ -1,0 +1,14 @@
+{
+  "invoice_number": "TEST-001",
+  "invoice_date": "2026-12-13",
+  "vendor_name": "Example Office Supplies",
+  "customer_name": null,
+  "description": "Office paper",
+  "currency": "BDT",
+  "subtotal": "1000.00",
+  "tax": "50.00",
+  "discount": null,
+  "invoice_total": "1050.00",
+  "amount_due": "1050.00",
+  "line_items": [{"description":"Office paper","quantity":"2","unit_price":"500.00","line_total":"1000.00"}]
+}
