@@ -6,16 +6,35 @@ function ff_secret(string $name): string {
     $external=defined($key)?constant($key):getenv($key);
     if (is_string($external) && $external!=='') return $external;
     $cipher=get_option('ff_secret_' . $name,'');
-    if (!$cipher || !function_exists('sodium_crypto_secretbox_open')) return '';
+    if (!$cipher) return '';
+    if (str_starts_with($cipher,'gcm:')) {
+        if (!function_exists('openssl_decrypt')) return '';
+        $raw=base64_decode(substr($cipher,4),true);
+        if ($raw===false || strlen($raw)<29) return '';
+        return openssl_decrypt(substr($raw,28),'aes-256-gcm',hash('sha256',wp_salt('auth') . '|financeflow',true),
+            OPENSSL_RAW_DATA,substr($raw,0,12),substr($raw,12,16),$name) ?: '';
+    }
+    if (!function_exists('sodium_crypto_secretbox_open')) return '';
     $raw=base64_decode($cipher,true);
     if ($raw===false || strlen($raw)<40) return '';
     return sodium_crypto_secretbox_open(substr($raw,24),substr($raw,0,24),hash('sha256',wp_salt('auth') . '|financeflow',true)) ?: '';
 }
 function ff_save_secret(string $name, string $value): void {
     if ($value==='') { delete_option('ff_secret_' . $name); return; }
-    if (!function_exists('sodium_crypto_secretbox')) throw new RuntimeException('Enable PHP Sodium or use the wp-config credential overrides.');
-    $nonce=random_bytes(24);
-    update_option('ff_secret_' . $name,base64_encode($nonce . sodium_crypto_secretbox($value,$nonce,hash('sha256',wp_salt('auth') . '|financeflow',true))),false);
+    $key=hash('sha256',wp_salt('auth') . '|financeflow',true);
+    if (function_exists('sodium_crypto_secretbox')) {
+        $nonce=random_bytes(24);
+        $cipher=base64_encode($nonce . sodium_crypto_secretbox($value,$nonce,$key));
+    } elseif (function_exists('openssl_encrypt') && in_array('aes-256-gcm',openssl_get_cipher_methods(),true)) {
+        $nonce=random_bytes(12);
+        $encrypted=openssl_encrypt($value,'aes-256-gcm',$key,OPENSSL_RAW_DATA,$nonce,$tag,$name);
+        if ($encrypted===false) throw new RuntimeException('Could not encrypt the API credential.');
+        $cipher='gcm:' . base64_encode($nonce . $tag . $encrypted);
+    } else {
+        throw new RuntimeException('Enable PHP Sodium or OpenSSL with AES-256-GCM, or configure a wp-config credential override.');
+    }
+    update_option('ff_secret_' . $name,$cipher,false);
+    if (get_option('ff_secret_' . $name,'')!==$cipher) throw new RuntimeException('WordPress could not save the encrypted credential.');
 }
 function ff_http(string $url,string $method='GET',?string $token=null,$payload=null,string $content='application/json',array $headers=[]): array {
     if ($token) $headers['Authorization']='Bearer ' . $token;

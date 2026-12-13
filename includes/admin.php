@@ -252,10 +252,10 @@ function ff_settings_page(): void {
     $base=admin_url('admin.php?page=financeflow-settings');
     echo '<div class="wrap ff-admin"><h1>FinanceFlow settings</h1><nav class="nav-tab-wrapper"><a class="nav-tab' . ($tab==='ai'?' nav-tab-active':'') . '" href="' . esc_url($base) . '">AI &amp; uploads</a><a class="nav-tab' . ($tab==='google'?' nav-tab-active':'') . '" href="' . esc_url($base . '&tab=google') . '">Google Sync</a></nav>';
     ff_show_notice();
-    echo '<form method="post" class="ff-settings" action="' . esc_url(admin_url('admin-post.php')) . '"><input type="hidden" name="action" value="ff_settings_save"><input type="hidden" name="tab" value="' . esc_attr($tab) . '">';
+    echo '<form method="post" class="ff-settings"' . ($tab==='ai'?' data-ff-ai-settings data-ajax-url="' . esc_url(admin_url('admin-ajax.php')) . '"':'') . ' action="' . esc_url(admin_url('admin-post.php')) . '"><input type="hidden" name="action" value="ff_settings_save"><input type="hidden" name="tab" value="' . esc_attr($tab) . '">';
     wp_nonce_field('ff_settings_save');
     if ($tab==='ai') {
-        wp_enqueue_script('ff-settings',plugins_url('assets/settings.js',FF_FILE),[],'1.0.0',true);
+        wp_enqueue_script('ff-settings',plugins_url('assets/settings.js',FF_FILE),[],'1.0.1',true);
         $provider=$s['provider'] ?? '';
         echo '<label>Provider<select name="provider" data-ff-provider>';
         foreach ([''=>'Disabled / Manual','gemini'=>'Google Gemini API','openai'=>'OpenAI API','openrouter'=>'OpenRouter'] as $id=>$label)
@@ -267,8 +267,13 @@ function ff_settings_page(): void {
         }
         echo '</select></label>';
         ff_setting_field('model','Model ID',$s['model'] ?? '');
-        foreach (['gemini'=>'Gemini','openai'=>'OpenAI','openrouter'=>'OpenRouter'] as $key=>$label)
-            ff_setting_field('key_' . $key,$label . ' API key' . (ff_secret($key)?' (configured)':''),'','password');
+        foreach (['gemini'=>'Gemini','openai'=>'OpenAI','openrouter'=>'OpenRouter'] as $key=>$label) {
+            echo '<label>' . esc_html($label) . ' API key <span data-key-status="' . esc_attr($key) . '">' .
+                (ff_secret($key)?'Configured':'Unconfigured') . '</span><input name="key_' . esc_attr($key) .
+                '" type="password" autocomplete="new-password"></label>';
+        }
+        echo '<p>Saved keys stay hidden. Leave a key field blank to keep the existing key.</p>';
+        echo '<p data-ff-feedback role="status" aria-live="polite"></p>';
         foreach (['max_mb'=>'Maximum upload MB','ai_max_mb'=>'Maximum AI document MB','timeout'=>'Request timeout in seconds'] as $key=>$label)
             ff_setting_field($key,$label,$s[$key] ?? ($key==='timeout'?45:8),'number');
         ff_checkbox('free_only','Free-only mode (currently verified OpenRouter image models)',$s);
@@ -317,6 +322,45 @@ add_action('rest_api_init',static function () {
             } catch (Throwable $e) { return new WP_Error('ff_picker',$e->getMessage(),['status'=>400]); }
         }]);
 });
+function ff_save_ai_settings(array $s): array {
+    $s['purge']=(bool)ff_input('purge');
+    $s['provider']=in_array(ff_input('provider'),['openai','gemini','openrouter'],true)?ff_input('provider'):'';
+    $s['model']=ff_input('listed_model') ?: ff_input('model');
+    foreach (['gemini','openai','openrouter'] as $key) if (ff_input('key_' . $key)!=='') {
+        ff_save_secret($key,ff_input('key_' . $key)); delete_transient('ff_models_' . $key);
+    }
+    foreach (['free_only','allow_metered','custom_image','custom_pdf'] as $key) $s[$key]=(bool)ff_input($key);
+    foreach (['max_mb','ai_max_mb'] as $key) $s[$key]=max(1,min(20,(int)ff_input($key)));
+    $s['timeout']=max(10,min(120,(int)ff_input('timeout')));
+    update_option('ff_settings',$s,false);
+    if (ff_settings() !== $s) throw new RuntimeException('WordPress could not save the AI settings.');
+    return $s;
+}
+add_action('wp_ajax_ff_ai_settings_save',static function () {
+    if (!current_user_can('ff_integrations') || !check_ajax_referer('ff_settings_save','_wpnonce',false)) {
+        wp_send_json_error(['message'=>'Your session expired or you do not have permission. Reopen Settings and try again.'],403);
+    }
+    $stored=false;
+    try {
+        $s=ff_save_ai_settings(ff_settings());
+        $stored=true;
+        $models=[];
+        $message='Settings saved.';
+        if (ff_input('operation')==='test' && $s['provider']) {
+            $models=ff_models($s['provider'],true);
+            $message='Settings saved. Connection verified. ' . count($models) . ' compatible model candidates found.';
+        }
+        wp_send_json_success(['message'=>$message,'keys'=>ff_ai_key_status(),'models'=>$models,'provider'=>$s['provider']]);
+    } catch (Throwable $e) {
+        wp_send_json_error(['message'=>($stored?'Settings saved, but the connection test failed. ':'') . $e->getMessage(),
+            'keys'=>ff_ai_key_status(),'settings_saved'=>$stored],400);
+    }
+});
+function ff_ai_key_status(): array {
+    $status=[];
+    foreach (['gemini','openai','openrouter'] as $provider) $status[$provider]=ff_secret($provider)!=='';
+    return $status;
+}
 add_action('admin_post_ff_settings_save',static function () {
     ff_guard('ff_integrations','ff_settings_save');
     $s=ff_settings(); $tab=ff_input('tab')==='google'?'google':'ai';
@@ -324,15 +368,7 @@ add_action('admin_post_ff_settings_save',static function () {
     try {
         $s['purge']=(bool)ff_input('purge');
         if ($tab==='ai') {
-            $s['provider']=in_array(ff_input('provider'),['openai','gemini','openrouter'],true)?ff_input('provider'):'';
-            $s['model']=ff_input('listed_model') ?: ff_input('model');
-            foreach (['gemini','openai','openrouter'] as $key) if (ff_input('key_' . $key)!=='') {
-                ff_save_secret($key,ff_input('key_' . $key)); delete_transient('ff_models_' . $key);
-            }
-            foreach (['free_only','allow_metered','custom_image','custom_pdf'] as $key) $s[$key]=(bool)ff_input($key);
-            foreach (['max_mb','ai_max_mb'] as $key) $s[$key]=max(1,min(20,(int)ff_input($key)));
-            $s['timeout']=max(10,min(120,(int)ff_input('timeout')));
-            update_option('ff_settings',$s,false);
+            $s=ff_save_ai_settings($s);
             if ($op==='test' && $s['provider']) {
                 $models=ff_models($s['provider'],true);
                 ff_notice('Connection checked. ' . count($models) . ' compatible model candidates found.');

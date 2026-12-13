@@ -1,6 +1,6 @@
 # FinanceFlow Invoice Manager
 
-Invoice capture, private original attachments, editable transactions, filtered CSV, and optional one-way Google sync. Requires WordPress 6.4+, PHP 8.1+, Fileinfo, and MySQL or MariaDB with InnoDB and named-lock support. PHP Sodium is required for encrypted database credentials and Google OAuth refresh tokens. Use HTTPS in production.
+Invoice capture, private original attachments, editable transactions, filtered CSV, and optional one-way Google sync. Requires WordPress 6.4+, PHP 8.1+, Fileinfo, and MySQL or MariaDB with InnoDB and named-lock support. PHP Sodium or OpenSSL with AES-256-GCM is required for encrypted database credentials and Google OAuth refresh tokens. Previously saved Sodium credentials still require Sodium. Use HTTPS in production.
 
 ## Install and use
 
