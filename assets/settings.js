@@ -41,10 +41,14 @@
           if (result.success || status.settings_saved) form.elements['key_' + name].value = '';
         }
       }
+      if ((result.success || status.settings_saved) && typeof status.provider === 'string') {
+        provider.value = status.provider;
+        id.value = status.model || '';
+      }
       if (result.success && operation === 'test' && status.provider) {
         for (const option of [...models.options]) if (option.dataset.provider === status.provider) option.remove();
         for (const [model, meta] of Object.entries(status.models || {})) {
-          const details = [meta.image && 'images', meta.pdf && 'PDF', meta.free && 'verified zero-price listing'].filter(Boolean);
+          const details = [meta.image && 'images', meta.pdf && 'PDF', meta.free && 'verified zero-price listing', meta.unverified && 'document support unverified'].filter(Boolean);
           const option = new Option([model, ...details].join(' · '), model);
           option.dataset.provider = status.provider;
           models.add(option);

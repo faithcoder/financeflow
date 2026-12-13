@@ -6,7 +6,10 @@ global $wpdb;
 $wpdb->query('DROP TABLE IF EXISTS ' . $wpdb->prefix . 'financeflow_files');
 $wpdb->query('DROP TABLE IF EXISTS ' . $wpdb->prefix . 'financeflow');
 foreach (['gemini','openai','openrouter','google_client','google_refresh'] as $key) delete_option('ff_secret_' . $key);
-foreach (['gemini','openai','openrouter'] as $key) delete_transient('ff_models_' . $key);
+foreach (['gemini','openai','openrouter'] as $key) {
+    delete_transient('ff_models_' . $key);
+    delete_option('ff_catalog_' . $key);
+}
 delete_transient('ff_google_access');
 delete_option('ff_settings');
 delete_option('ff_schema');

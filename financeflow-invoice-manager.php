@@ -2,7 +2,7 @@
 /**
  * Plugin Name: FinanceFlow Invoice Manager
  * Description: Private invoice capture, transaction register, CSV export, and optional AI and Google sync.
- * Version: 1.0.1
+ * Version: 1.0.2
  * Requires at least: 6.4
  * Requires PHP: 8.1
  */

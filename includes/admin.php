@@ -255,14 +255,14 @@ function ff_settings_page(): void {
     echo '<form method="post" class="ff-settings"' . ($tab==='ai'?' data-ff-ai-settings data-ajax-url="' . esc_url(admin_url('admin-ajax.php')) . '"':'') . ' action="' . esc_url(admin_url('admin-post.php')) . '"><input type="hidden" name="action" value="ff_settings_save"><input type="hidden" name="tab" value="' . esc_attr($tab) . '">';
     wp_nonce_field('ff_settings_save');
     if ($tab==='ai') {
-        wp_enqueue_script('ff-settings',plugins_url('assets/settings.js',FF_FILE),[],'1.0.1',true);
+        wp_enqueue_script('ff-settings',plugins_url('assets/settings.js',FF_FILE),[],'1.0.2',true);
         $provider=$s['provider'] ?? '';
         echo '<label>Provider<select name="provider" data-ff-provider>';
         foreach ([''=>'Disabled / Manual','gemini'=>'Google Gemini API','openai'=>'OpenAI API','openrouter'=>'OpenRouter'] as $id=>$label)
             echo '<option value="' . esc_attr($id) . '"' . selected($provider,$id,false) . '>' . esc_html($label) . '</option>';
         echo '</select></label><label>Select an available model<select name="listed_model" data-ff-model><option value="">Use the model ID below</option>';
-        foreach (['gemini','openai','openrouter'] as $p) foreach ((array)get_transient('ff_models_' . $p) as $id=>$model) {
-            $label=$id . ' · ' . implode(', ',array_filter([!empty($model['image'])?'images':'',!empty($model['pdf'])?'PDF':'',!empty($model['free'])?'verified zero-price listing':'']));
+        foreach (['gemini','openai','openrouter'] as $p) foreach ((array)get_option('ff_catalog_' . $p,get_transient('ff_models_' . $p)) as $id=>$model) {
+            $label=$id . ' · ' . implode(', ',array_filter([!empty($model['image'])?'images':'',!empty($model['pdf'])?'PDF':'',!empty($model['free'])?'verified zero-price listing':'',!empty($model['unverified'])?'document support unverified':'']));
             echo '<option data-provider="' . esc_attr($p) . '" value="' . esc_attr($id) . '">' . esc_html($label) . '</option>';
         }
         echo '</select></label>';
@@ -326,8 +326,19 @@ function ff_save_ai_settings(array $s): array {
     $s['purge']=(bool)ff_input('purge');
     $s['provider']=in_array(ff_input('provider'),['openai','gemini','openrouter'],true)?ff_input('provider'):'';
     $s['model']=ff_input('listed_model') ?: ff_input('model');
+    // A single entered key identifies the provider when testing from Manual mode.
+    if (!$s['provider'] && ff_input('operation')==='test') {
+        $entered=array_values(array_filter(['openai','gemini','openrouter'],static fn($p)=>ff_input('key_' . $p)!==''));
+        if (count($entered)===1) {
+            $s['provider']=$entered[0];
+            $s['model']='';
+            $s['allow_metered']=false;
+        }
+    }
     foreach (['gemini','openai','openrouter'] as $key) if (ff_input('key_' . $key)!=='') {
-        ff_save_secret($key,ff_input('key_' . $key)); delete_transient('ff_models_' . $key);
+        ff_save_secret($key,ff_input('key_' . $key));
+        delete_transient('ff_models_' . $key);
+        delete_option('ff_catalog_' . $key);
     }
     foreach (['free_only','allow_metered','custom_image','custom_pdf'] as $key) $s[$key]=(bool)ff_input($key);
     foreach (['max_mb','ai_max_mb'] as $key) $s[$key]=max(1,min(20,(int)ff_input($key)));
@@ -346,16 +357,22 @@ add_action('wp_ajax_ff_ai_settings_save',static function () {
         $stored=true;
         $models=[];
         $message='Settings saved.';
-        if (ff_input('operation')==='test' && $s['provider']) {
+        if (ff_input('operation')==='test') {
+            if (!$s['provider']) throw new RuntimeException('Choose an AI provider to test its connection.');
             $models=ff_models($s['provider'],true);
-            $message='Settings saved. Connection verified. ' . count($models) . ' compatible model candidates found.';
+            $message=ff_ai_connection_message($s['provider'], $models);
         }
-        wp_send_json_success(['message'=>$message,'keys'=>ff_ai_key_status(),'models'=>$models,'provider'=>$s['provider']]);
+        wp_send_json_success(['message'=>$message,'keys'=>ff_ai_key_status(),'models'=>$models,'provider'=>$s['provider'],'model'=>$s['model']]);
     } catch (Throwable $e) {
         wp_send_json_error(['message'=>($stored?'Settings saved, but the connection test failed. ':'') . $e->getMessage(),
-            'keys'=>ff_ai_key_status(),'settings_saved'=>$stored],400);
+            'keys'=>ff_ai_key_status(),'settings_saved'=>$stored,'provider'=>$s['provider'] ?? null,'model'=>$s['model'] ?? null],400);
     }
 });
+function ff_ai_connection_message(string $provider,array $models): string {
+    $name=['openai'=>'OpenAI','gemini'=>'Gemini','openrouter'=>'OpenRouter'][$provider] ?? 'Provider';
+    return $name . ' connection successful. Settings saved. ' .
+        ($models ? count($models) . ' model options loaded.' : 'The account returned no listed invoice model options.');
+}
 function ff_ai_key_status(): array {
     $status=[];
     foreach (['gemini','openai','openrouter'] as $provider) $status[$provider]=ff_secret($provider)!=='';
@@ -369,9 +386,10 @@ add_action('admin_post_ff_settings_save',static function () {
         $s['purge']=(bool)ff_input('purge');
         if ($tab==='ai') {
             $s=ff_save_ai_settings($s);
-            if ($op==='test' && $s['provider']) {
-                $models=ff_models($s['provider'],true);
-                ff_notice('Connection checked. ' . count($models) . ' compatible model candidates found.');
+            if ($op==='test') {
+                if (!$s['provider']) throw new RuntimeException('Settings saved. Choose an AI provider to test its connection.');
+                try { ff_notice(ff_ai_connection_message($s['provider'],ff_models($s['provider'],true))); }
+                catch (Throwable $e) { ff_notice('Settings saved, but the connection test failed. ' . $e->getMessage()); }
             } else ff_notice('Settings saved.');
         } else {
             if ($op==='disconnect') {

@@ -59,11 +59,15 @@ interface FF_Invoice_Provider {
 final class FF_OpenAI implements FF_Invoice_Provider {
     public function models(string $key): array {
         $result=[];
-        foreach (ff_http('https://api.openai.com/v1/models','GET',$key)['data'] ?? [] as $model) {
-            $id=$model['id'];
-            if (preg_match('/^gpt-(4o|4\.1|5(?:[.-]|$))/',$id) && !preg_match('/(audio|realtime|transcribe|tts|image-|search|codex)/',$id))
-                $result[$id]=['image'=>true,'pdf'=>true,'free'=>false];
+        $response=ff_http('https://api.openai.com/v1/models','GET',$key);
+        if (!isset($response['data']) || !is_array($response['data'])) throw new RuntimeException('OpenAI did not return a valid model list.');
+        foreach ($response['data'] as $model) {
+            $id=$model['id'] ?? '';
+            if (!is_string($id) || !preg_match('/^(?:gpt-|o[1-9])/', $id) || preg_match('/(audio|realtime|transcribe|tts|image-|search|codex)/',$id)) continue;
+            $known=(bool)preg_match('/^gpt-(?:4o(?:-mini)?|4\.1(?:-mini|-nano)?|5(?:\.[0-9]+)?(?:-mini|-nano|-pro)?)(?:-\d{4}-\d{2}-\d{2})?$/D',$id);
+            $result[$id]=['image'=>$known,'pdf'=>$known,'free'=>false,'unverified'=>!$known];
         }
+        ksort($result,SORT_NATURAL);
         return $result;
     }
     public function extract(string $key,string $model,string $mime,string $base64,string $instruction,array $schema): string {
@@ -149,6 +153,7 @@ function ff_models(string $provider,bool $refresh=false): array {
     if ($refresh && $provider==='openrouter') ff_http('https://openrouter.ai/api/v1/key','GET',$key);
     $models=ff_provider($provider)->models($key);
     set_transient($cache,$models,15*MINUTE_IN_SECONDS);
+    update_option('ff_catalog_' . $provider,$models,false);
     return $models;
 }
 function ff_schema(): array {
@@ -190,6 +195,10 @@ function ff_extract(array $row): array {
     $models=ff_models($provider,!empty($s['free_only']));
     $is_pdf=$row['mime']==='application/pdf';
     $meta=$models[$model] ?? ['image'=>!empty($s['custom_image']),'pdf'=>!empty($s['custom_pdf']),'free'=>false];
+    if (!empty($meta['unverified'])) {
+        $meta['image']=!empty($s['custom_image']);
+        $meta['pdf']=!empty($s['custom_pdf']);
+    }
     if (!empty($s['free_only']) && (empty($meta['free']) || $is_pdf))
         throw new RuntimeException('Free-only mode requires a currently verified zero-cost image model. PDF parsing is disabled in free-only mode.');
     if (empty($meta[$is_pdf?'pdf':'image'])) throw new RuntimeException('The selected model does not have verified support for this file type. Select a compatible model.');
