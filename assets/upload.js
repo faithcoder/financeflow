@@ -1,6 +1,28 @@
 (() => {
   const newKey = () => globalThis.crypto.randomUUID?.() ??
     Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+  const process = async (url, nonce) => {
+    const response = await fetch(url, {method: 'POST', headers: {'X-WP-Nonce': nonce}});
+    if (!response.ok) throw new Error('Extraction status is unavailable.');
+    return response.json();
+  };
+  document.querySelectorAll('[data-ff-extraction-status]').forEach(box => {
+    const button = box.querySelector('button');
+    const status = box.querySelector('[role=status]');
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      status.textContent = 'Processing invoice…';
+      try {
+        const record = await process(box.dataset.url, box.dataset.nonce);
+        if (record.extraction === 'extracted') {
+          status.textContent = 'Invoice details saved. Refresh this page to see the latest fields.';
+        } else if (record.extraction_error) status.textContent = record.extraction_error;
+        else status.textContent = 'Extraction is still queued or another job is running. Check again shortly.';
+      } catch {
+        status.textContent = 'Could not confirm extraction. Refresh to check its status.';
+      } finally { button.disabled = false; }
+    });
+  });
   document.querySelectorAll('.ff-upload').forEach(form => {
     let file, objectUrl, key, pollTimer;
     const get = selector => form.querySelector(selector);
@@ -13,7 +35,8 @@
     const updateSummary = record => {
       const details = [record.vendor, record.total == null ? '' : [record.total, record.currency].filter(Boolean).join(' ')].filter(Boolean);
       const warning = record.duplicate ? ' Possible duplicate.' : '';
-      const extraction = record.extraction === 'failed' ? ' Automatic extraction failed. An admin can enter the details.' : '';
+      const extraction = ['queued', 'processing'].includes(record.extraction) ? ' Reading invoice details…' :
+        record.extraction === 'failed' ? ' Automatic extraction failed. ' + (record.extraction_error || 'An admin can enter the details.') : '';
       status.textContent = 'Saved · ' + [record.ref, ...details].join(' · ') + '.' + warning + extraction;
       if (record.link) {
         link.href = record.link;
@@ -26,7 +49,9 @@
         try {
           const response = await fetch(record.poll, {headers: {'X-WP-Nonce': form.dataset.nonce}});
           if (!response.ok) return;
-          const next = await response.json();
+          let next = await response.json();
+          if (next.extraction === 'queued' && next.process && remaining % 5 === 0)
+            next = await process(next.process, form.dataset.nonce).catch(() => next);
           updateSummary(next);
           poll(next, remaining - 1);
         } catch { /* The saved invoice is available in the register. */ }
@@ -89,7 +114,16 @@
           return;
         }
         updateSummary(request.response);
-        poll(request.response, 30);
+        const record = request.response;
+        if (record.extraction === 'queued' && record.process) {
+          process(record.process, form.dataset.nonce).then(next => {
+            if (key !== data.get('request_key')) return;
+            updateSummary(next);
+            poll(next, 30);
+          }).catch(() => {
+            if (key === data.get('request_key')) poll(record, 30);
+          });
+        } else poll(record, 30);
         file = undefined;
         form.reset();
         filename.textContent = '';

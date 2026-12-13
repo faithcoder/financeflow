@@ -33,7 +33,7 @@ add_shortcode('financeflow_invoice_upload','ff_upload_form');
 function ff_upload_form(): string {
     if (!current_user_can('ff_submit')) return '<p>Sign in with an invoice submission account to upload an invoice.</p>';
     wp_enqueue_style('ff-ui',plugins_url('assets/ui.css',FF_FILE),[],'1.0.0');
-    wp_enqueue_script('ff-upload',plugins_url('assets/upload.js',FF_FILE),[],'1.0.0',true);
+    wp_enqueue_script('ff-upload',plugins_url('assets/upload.js',FF_FILE),[],'1.0.3',true);
     ob_start();
     ?>
     <form class="ff-upload" data-url="<?php echo esc_url(rest_url('financeflow/v1/invoices')); ?>" data-nonce="<?php echo esc_attr(wp_create_nonce('wp_rest')); ?>" data-max="<?php echo esc_attr(ff_max_bytes()); ?>">
@@ -144,6 +144,11 @@ function ff_detail(?array $row,bool $manage): void {
     echo '<p><a href="' . esc_url(admin_url('admin.php?page=financeflow')) . '">Back to transactions</a></p><h2>' . esc_html($row['ref']) . '</h2>';
     echo '<p>Uploaded ' . esc_html(ff_local($row['created'])) . ' (Dhaka) · Extraction: ' . esc_html($row['ai_state']) . ' · Google sync: ' . esc_html($row['sync_state']) . '</p>';
     foreach (['ai_error','sync_error'] as $field) if ($row[$field]) echo '<p>' . esc_html($row[$field]) . '</p>';
+    if (in_array($row['ai_state'],['queued','processing'],true) && !$row['trashed'] && !empty(ff_settings()['provider'])) {
+        wp_enqueue_script('ff-upload',plugins_url('assets/upload.js',FF_FILE),[],'1.0.3',true);
+        echo '<div data-ff-extraction-status data-url="' . esc_url(rest_url('financeflow/v1/invoices/' . $id . '/extract')) .
+            '" data-nonce="' . esc_attr(wp_create_nonce('wp_rest')) . '"><button type="button" class="button">Process invoice now</button> <span role="status"></span></div>';
+    }
     if ($row['duplicate']) echo '<p><strong>Possible duplicate.</strong> Compare the vendor, invoice number, and original before using this record.</p>';
     echo '<div class="ff-detail"><section><h3>Original invoice</h3><p><a href="' . esc_url($file) . '" target="_blank" rel="noopener">Open original file</a></p>';
     if ($row['mime']!=='application/pdf') echo '<img class="ff-original" src="' . esc_url($file) . '" alt="Original invoice">';
@@ -213,7 +218,7 @@ add_action('admin_post_ff_record',static function () {
         } elseif ($op!=='sync') throw new RuntimeException('Invalid transaction action.');
         if ($op!=='extract' && !empty(ff_settings()['sync'])) $data+=['sync_state'=>'queued','sync_due'=>0,'sync_attempts'=>0,'sync_error'=>''];
         if ($wpdb->update(ff_table(),$data,['id'=>$id,'revision'=>$row['revision']])!==1) throw new RuntimeException('The transaction changed. Refresh and try again.');
-        ff_notice('Transaction updated.');
+        ff_notice($op==='extract'?'Extraction queued. Use Process invoice now to start it immediately.':'Transaction updated.');
     } catch (Throwable $e) { ff_notice($e->getMessage()); }
     ff_redirect('&id=' . $id);
 });

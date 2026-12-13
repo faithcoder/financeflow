@@ -234,13 +234,29 @@ function ff_summary(array $row): array {
     $view=ff_can_view($row);
     return ['id'=>(int)$row['id'],'ref'=>$row['ref'],'duplicate'=>(bool)$row['duplicate'],'vendor'=>$view?$row['vendor']:'',
         'total'=>$view?$row['total']:null,'currency'=>$view?$row['currency']:'','extraction'=>$row['ai_state'],
+        'extraction_error'=>$view?$row['ai_error']:'',
         'poll'=>$view?rest_url('financeflow/v1/invoices/' . $row['id']):'',
+        'process'=>$view && !$row['trashed']?rest_url('financeflow/v1/invoices/' . $row['id'] . '/extract'):'',
         'link'=>$view?admin_url('admin.php?page=financeflow&id=' . $row['id']):''];
 }
 add_action('rest_api_init', static function () {
     register_rest_route('financeflow/v1','/invoices',['methods'=>'POST','callback'=>'ff_upload','permission_callback'=>static fn()=>current_user_can('ff_submit')]);
     register_rest_route('financeflow/v1','/invoices/(?P<id>\d+)',['methods'=>'GET','callback'=>static fn($r)=>ff_summary(ff_get((int)$r['id'])),
         'permission_callback'=>static fn($r)=>ff_can_view(ff_get((int)$r['id']))]);
+    register_rest_route('financeflow/v1','/invoices/(?P<id>\d+)/extract',[
+        'methods'=>'POST',
+        'permission_callback'=>static function ($r) {
+            $row=ff_get((int)$r['id']);
+            return ff_can_view($row) && !$row['trashed'];
+        },
+        'callback'=>static function ($r) {
+            $id=(int)$r['id'];
+            // Resume an already queued extraction only; this does not enqueue a new billable job.
+            ff_queue($id);
+            $row=ff_get($id);
+            return ff_can_view($row)?ff_summary($row):new WP_Error('ff_missing','Invoice is unavailable.',['status'=>404]);
+        }
+    ]);
 });
 function ff_file_parts(int $id): Generator {
     global $wpdb;
