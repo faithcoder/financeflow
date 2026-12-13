@@ -207,7 +207,10 @@ function ff_upload(WP_REST_Request $request) {
         $row['duplicate']=(int)ff_duplicate($row);
         $handle=fopen($path,'rb');
         if (!$handle) throw new RuntimeException('Could not open the invoice.');
-        $wpdb->query('START TRANSACTION');
+        if ($wpdb->query('START TRANSACTION')===false) {
+            fclose($handle);
+            throw new RuntimeException('The database could not start saving the invoice. Check the WordPress database error log.');
+        }
         try {
             $previous=$wpdb->suppress_errors(true);
             $inserted=$wpdb->insert($table,$row);
@@ -227,7 +230,9 @@ function ff_upload(WP_REST_Request $request) {
             if ($existing) return ff_summary($existing);
             throw $e;
         } finally { fclose($handle); }
-        return new WP_REST_Response(ff_summary(ff_get($id)),201);
+        $saved=ff_get($id);
+        if (!$saved) throw new RuntimeException('The invoice was written but could not be read back. Retry the same upload or check the register.');
+        return new WP_REST_Response(ff_summary($saved),201);
     } catch (Throwable $e) { return new WP_Error('ff_upload',$e->getMessage(),['status'=>400]); }
 }
 function ff_summary(array $row): array {
@@ -257,6 +262,29 @@ add_action('rest_api_init', static function () {
             return ff_can_view($row)?ff_summary($row):new WP_Error('ff_missing','Invoice is unavailable.',['status'=>404]);
         }
     ]);
+});
+// Use the authenticated WordPress AJAX endpoint for the browser intake.
+add_action('wp_ajax_ff_invoice_upload',static function () {
+    if (!current_user_can('ff_submit') || !check_ajax_referer('ff_invoice_intake','_ajax_nonce',false)) {
+        wp_send_json_error(['message'=>'Your session expired or you cannot upload invoices. Sign in and reopen the upload page.'],403);
+    }
+    $request=new WP_REST_Request('POST');
+    $request->set_body_params(wp_unslash($_POST));
+    $request->set_file_params($_FILES);
+    $result=ff_upload($request);
+    if (is_wp_error($result)) wp_send_json_error(['message'=>$result->get_error_message()],400);
+    wp_send_json_success($result instanceof WP_REST_Response?$result->get_data():$result,201);
+});
+add_action('wp_ajax_ff_invoice_status',static function () {
+    $id=absint($_POST['id'] ?? 0);
+    $row=ff_get($id);
+    if (!check_ajax_referer('ff_invoice_intake','_ajax_nonce',false) || !ff_can_view($row)) {
+        wp_send_json_error(['message'=>'Invoice status is unavailable for this session.'],403);
+    }
+    if (!$row['trashed'] && ($_POST['process'] ?? '')==='1') ff_queue($id);
+    $row=ff_get($id);
+    if (!ff_can_view($row)) wp_send_json_error(['message'=>'Invoice is unavailable.'],404);
+    wp_send_json_success(ff_summary($row));
 });
 function ff_file_parts(int $id): Generator {
     global $wpdb;

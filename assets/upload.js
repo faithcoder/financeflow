@@ -1,10 +1,13 @@
 (() => {
   const newKey = () => globalThis.crypto.randomUUID?.() ??
     Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
-  const process = async (url, nonce) => {
-    const response = await fetch(url, {method: 'POST', headers: {'X-WP-Nonce': nonce}});
-    if (!response.ok) throw new Error('Extraction status is unavailable.');
-    return response.json();
+  const readStatus = async (url, nonce, id, process = false) => {
+    const body = new URLSearchParams({action: 'ff_invoice_status', _ajax_nonce: nonce, id: String(id)});
+    if (process) body.set('process', '1');
+    const response = await fetch(url, {method: 'POST', credentials: 'same-origin', body});
+    const result = await response.json();
+    if (!response.ok || !result.success) throw new Error(result.data?.message || 'Extraction status is unavailable.');
+    return result.data;
   };
   document.querySelectorAll('[data-ff-extraction-status]').forEach(box => {
     const button = box.querySelector('button');
@@ -13,7 +16,7 @@
       button.disabled = true;
       status.textContent = 'Processing invoice…';
       try {
-        const record = await process(box.dataset.url, box.dataset.nonce);
+        const record = await readStatus(box.dataset.url, box.dataset.nonce, box.dataset.id, true);
         if (record.extraction === 'extracted') {
           status.textContent = 'Invoice details saved. Refresh this page to see the latest fields.';
         } else if (record.extraction_error) status.textContent = record.extraction_error;
@@ -47,11 +50,9 @@
       if (!record.poll || remaining < 1 || !['queued', 'processing'].includes(record.extraction)) return;
       pollTimer = setTimeout(async () => {
         try {
-          const response = await fetch(record.poll, {headers: {'X-WP-Nonce': form.dataset.nonce}});
-          if (!response.ok) return;
-          let next = await response.json();
+          let next = await readStatus(form.dataset.url, form.dataset.nonce, record.id);
           if (next.extraction === 'queued' && next.process && remaining % 5 === 0)
-            next = await process(next.process, form.dataset.nonce).catch(() => next);
+            next = await readStatus(form.dataset.url, form.dataset.nonce, next.id, true).catch(() => next);
           updateSummary(next);
           poll(next, remaining - 1);
         } catch { /* The saved invoice is available in the register. */ }
@@ -93,6 +94,8 @@
       if (!file) { status.textContent = 'Take a photo or choose a file first.'; return; }
       if (button.disabled) return;
       const data = new FormData(form);
+      data.set('action', 'ff_invoice_upload');
+      data.set('_ajax_nonce', form.dataset.nonce);
       data.append('invoice', file);
       data.append('request_key', key);
       const controls = form.querySelectorAll('button');
@@ -103,20 +106,21 @@
       const request = new XMLHttpRequest();
       request.open('POST', form.dataset.url);
       request.responseType = 'json';
-      request.timeout = 120000;
-      request.setRequestHeader('X-WP-Nonce', form.dataset.nonce);
+      request.timeout = 60000;
+      request.upload.onload = () => { status.textContent = 'File sent. Waiting for WordPress to save the transaction…'; };
       request.upload.onprogress = e => {
         if (e.lengthComputable) progress.value = Math.round(100 * e.loaded / e.total);
       };
       request.onload = () => {
-        if (request.status < 200 || request.status >= 300) {
-          status.textContent = request.response?.message || 'Upload failed. You can retry the same file.';
+        const result = request.response;
+        if (request.status < 200 || request.status >= 300 || !result?.success || !result.data?.ref) {
+          status.textContent = result?.data?.message || 'WordPress did not confirm the upload (HTTP ' + request.status + '). Retry the same file.';
           return;
         }
-        updateSummary(request.response);
-        const record = request.response;
+        const record = result.data;
+        updateSummary(record);
         if (record.extraction === 'queued' && record.process) {
-          process(record.process, form.dataset.nonce).then(next => {
+          readStatus(form.dataset.url, form.dataset.nonce, record.id, true).then(next => {
             if (key !== data.get('request_key')) return;
             updateSummary(next);
             poll(next, 30);
@@ -132,7 +136,8 @@
         preview.hidden = true;
         preview.removeAttribute('src');
       };
-      request.onerror = request.ontimeout = () => { status.textContent = 'Connection interrupted. Retry the same file.'; };
+      request.onerror = () => { status.textContent = 'Connection interrupted. Retry the same file.'; };
+      request.ontimeout = () => { status.textContent = 'WordPress did not respond within 60 seconds. Retry the same file to check whether it was saved.'; };
       request.onloadend = () => {
         controls.forEach(control => { control.disabled = false; });
         progress.hidden = true;

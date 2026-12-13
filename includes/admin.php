@@ -33,10 +33,10 @@ add_shortcode('financeflow_invoice_upload','ff_upload_form');
 function ff_upload_form(): string {
     if (!current_user_can('ff_submit')) return '<p>Sign in with an invoice submission account to upload an invoice.</p>';
     wp_enqueue_style('ff-ui',plugins_url('assets/ui.css',FF_FILE),[],'1.0.0');
-    wp_enqueue_script('ff-upload',plugins_url('assets/upload.js',FF_FILE),[],'1.0.3',true);
+    wp_enqueue_script('ff-upload',plugins_url('assets/upload.js',FF_FILE),[],'1.0.4',true);
     ob_start();
     ?>
-    <form class="ff-upload" data-url="<?php echo esc_url(rest_url('financeflow/v1/invoices')); ?>" data-nonce="<?php echo esc_attr(wp_create_nonce('wp_rest')); ?>" data-max="<?php echo esc_attr(ff_max_bytes()); ?>">
+    <form class="ff-upload" data-url="<?php echo esc_url(admin_url('admin-ajax.php')); ?>" data-nonce="<?php echo esc_attr(wp_create_nonce('ff_invoice_intake')); ?>" data-max="<?php echo esc_attr(ff_max_bytes()); ?>">
         <div class="ff-intro"><strong>Invoice intake</strong><p>Take a photo or choose an invoice. Add any details you already have.</p></div>
         <div class="ff-actions">
             <button type="button" data-select="camera">Take Photo</button>
@@ -145,9 +145,9 @@ function ff_detail(?array $row,bool $manage): void {
     echo '<p>Uploaded ' . esc_html(ff_local($row['created'])) . ' (Dhaka) · Extraction: ' . esc_html($row['ai_state']) . ' · Google sync: ' . esc_html($row['sync_state']) . '</p>';
     foreach (['ai_error','sync_error'] as $field) if ($row[$field]) echo '<p>' . esc_html($row[$field]) . '</p>';
     if (in_array($row['ai_state'],['queued','processing'],true) && !$row['trashed'] && !empty(ff_settings()['provider'])) {
-        wp_enqueue_script('ff-upload',plugins_url('assets/upload.js',FF_FILE),[],'1.0.3',true);
-        echo '<div data-ff-extraction-status data-url="' . esc_url(rest_url('financeflow/v1/invoices/' . $id . '/extract')) .
-            '" data-nonce="' . esc_attr(wp_create_nonce('wp_rest')) . '"><button type="button" class="button">Process invoice now</button> <span role="status"></span></div>';
+        wp_enqueue_script('ff-upload',plugins_url('assets/upload.js',FF_FILE),[],'1.0.4',true);
+        echo '<div data-ff-extraction-status data-url="' . esc_url(admin_url('admin-ajax.php')) . '" data-id="' . esc_attr($id) .
+            '" data-nonce="' . esc_attr(wp_create_nonce('ff_invoice_intake')) . '"><button type="button" class="button">Process invoice now</button> <span role="status"></span></div>';
     }
     if ($row['duplicate']) echo '<p><strong>Possible duplicate.</strong> Compare the vendor, invoice number, and original before using this record.</p>';
     echo '<div class="ff-detail"><section><h3>Original invoice</h3><p><a href="' . esc_url($file) . '" target="_blank" rel="noopener">Open original file</a></p>';
